@@ -129,8 +129,3 @@ Useful engineering & band-locking AT commands on `/dev/stty_nr31`:
 - `AT^SYSCFGEX="00",all,0,2,<lte_hex_mask>,0,all,all,1` — LTE band lock (`B1=1`, `B3=4`, `B7=40`, `B8=80`, `B20=80000`, `B28=8000000`; use `all,all` to restore)
 - `AT^NWCFG="nr5g_disable_mode",<0|1|2>` — `0` = Auto SA+NSA, `1` = 5G NSA + LTE, `2` = 5G SA
 
----
-
-## 7. Bonus Tool: `tools/cell-guard`
-
-[`tools/cell-guard`](tools/cell-guard) is a lightweight, zero-flash-wear passive cellular wardriving logger & IMSI-catcher anomaly detector for OpenWrt (flags unexpected 2G/3G downgrades, abnormally strong unknown towers, unknown TACs, and 0-neighbor cells).

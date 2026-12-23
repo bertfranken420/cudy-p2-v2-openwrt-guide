@@ -1,7 +1,7 @@
 From f2c8c0cc6f4b0a4158887b6e69e612b3987cb338 Mon Sep 17 00:00:00 2001
-From: VanOS Builder <local@localhost>
+From: OpenWrt Builder <local@localhost>
 Date: Wed, 23 Dec 2026 20:48:13 +0100
-Subject: [PATCH 2/2] Apply VanOS Cudy P2 v2 local fixes
+Subject: [PATCH 2/2] Cudy P2 v2 GPIO, modem, and LED fixes
 
 ---
  package/network/utils/comgt/files/ncm.json    |  2 +-
