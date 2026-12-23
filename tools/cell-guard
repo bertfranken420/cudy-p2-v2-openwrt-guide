@@ -1,0 +1,279 @@
+#!/bin/sh
+# Passive 4G/5G Stingray Detector & Wardriving Cell Logger for Cudy P2 V2
+# Strictly receive-only: reads /tmp/modem-status.json + periodic p2-radio cells.
+set -u
+umask 077
+
+STATUS_JSON="/tmp/modem-status.json"
+WARDRIVE_CSV="/tmp/cell-wardrive.csv"
+ALERTS_LOG="/tmp/cell-alerts.log"
+KNOWN_DB="/etc/cell-guard/known-towers.csv"
+STATE_FILE="/tmp/cell-guard.state"
+
+mkdir -p /etc/cell-guard
+
+init_files() {
+    [ -s "$WARDRIVE_CSV" ] || echo "timestamp,epoch,plmn,operator,rat,cellmode,tac,enb,sector,cellid,pci,band,earfcn,lte_rsrp,lte_rsrq,lte_sinr,nr_band,nr_arfcn,nr_rsrp,nr_sinr,neighbors,ant_gpio,risk,flags" > "$WARDRIVE_CSV"
+    [ -s "$KNOWN_DB" ] || echo "first_seen,last_seen,plmn,operator,tac,enb,band,pci,best_rsrp,nr_seen,hits" > "$KNOWN_DB"
+    [ -f "$ALERTS_LOG" ] || : > "$ALERTS_LOG"
+}
+
+jfield() {
+    jsonfilter -i "$STATUS_JSON" -e "@.$1" 2>/dev/null | tr -cd 'A-Za-z0-9 ._+()/:=-' || true
+}
+
+count_neighbors() {
+    # Query neighbor cells safely via p2-radio (uses flock)
+    out=$(/usr/sbin/p2-radio cells 2>/dev/null || true)
+    if [ -z "$out" ]; then
+        echo "-1"
+        return
+    fi
+    # Count intra/inter neighbor lines (subtract 1 if serving cell appears in intra list)
+    n=$(printf '%s\n' "$out" | grep -cE '^\^CELLINFO: *"(intra|inter)"' || true)
+    echo "$n"
+}
+
+update_known_db() {
+    now="$1"; plmn="$2"; op="$3"; tac="$4"; enb="$5"; band="$6"; pci="$7"; rsrp="$8"; nr_band="$9"
+    [ -n "$enb" ] && [ "$enb" != "0" ] || return 0
+    key="${plmn},${op},${tac},${enb},${band}"
+    nr_flag="0"
+    [ -n "$nr_band" ] && nr_flag="1"
+
+    if grep -q ",${plmn},.*,${tac},${enb},${band}," "$KNOWN_DB" 2>/dev/null; then
+        # Update in-memory / only persist when best_rsrp improves or nr_seen flips 0->1
+        awk -F, -v OFS=, -v now="$now" -v plmn="$plmn" -v tac="$tac" -v enb="$enb" -v band="$band" -v rsrp="$rsrp" -v nrf="$nr_flag" '
+        NR==1 { print; next }
+        $3==plmn && $5==tac && $6==enb && $7==band {
+            $2 = now
+            if (rsrp ~ /^-[0-9]+$/ && ($9 == "" || (rsrp+0) > ($9+0))) $9 = rsrp
+            if (nrf == "1") $10 = "1"
+            $11 = ($11 + 1)
+        }
+        { print }
+        ' "$KNOWN_DB" > "${KNOWN_DB}.tmp" && mv "${KNOWN_DB}.tmp" "$KNOWN_DB"
+        return 1
+    else
+        echo "${now},${now},${plmn},${op},${tac},${enb},${band},${pci},${rsrp},${nr_flag},1" >> "$KNOWN_DB"
+        return 0
+    fi
+}
+
+sample_once() {
+    force_nbr="${1:-0}"
+    init_files
+    [ -s "$STATUS_JSON" ] || return 0
+
+    now=$(date '+%Y-%m-%d %H:%M:%S')
+    epoch=$(date +%s)
+    plmn=$(jfield plmn)
+    op=$(jfield operator | tr ',' ' ')
+    rat=$(jfield rat)
+    cellmode=$(jfield cellmode)
+    tac=$(jfield tac)
+    cellid=$(jfield cellid)
+    pci=$(jfield pci)
+    band=$(jfield band)
+    earfcn=$(jfield earfcn)
+    lte_rsrp=$(jfield lte_rsrp)
+    lte_rsrq=$(jfield lte_rsrq)
+    lte_sinr=$(jfield lte_sinr)
+    nr_band=$(jfield nr_band)
+    nr_arfcn=$(jfield nr_arfcn)
+    nr_rsrp=$(jfield nr_rsrp)
+    nr_sinr=$(jfield nr_sinr)
+    ant_gpio=$(cat /sys/class/gpio/ant/value 2>/dev/null || echo "?")
+
+    enb="0"; sector="0"
+    if echo "$cellid" | grep -Eq '^[0-9]+$'; then
+        enb=$((cellid / 256))
+        sector=$((cellid % 256))
+    fi
+
+    # Load previous state
+    prev_rat=""; prev_enb=""; prev_tac=""; prev_pci=""; prev_nbr="-1"; last_nbr_ep="0"; bounce_cnt="0"; bounce_win="$epoch"
+    if [ -f "$STATE_FILE" ]; then
+        . "$STATE_FILE"
+    fi
+
+    cell_changed=0
+    if [ "$enb" != "$prev_enb" ] || [ "$pci" != "$prev_pci" ] || [ "$band" != "$prev_band" ] 2>/dev/null; then
+        cell_changed=1
+    fi
+
+    # Track rapid cell bouncing in 120s window
+    if [ $((epoch - bounce_win)) -gt 120 ]; then
+        bounce_win="$epoch"
+        bounce_cnt=0
+    fi
+    if [ "$cell_changed" -eq 1 ] && [ -n "$prev_enb" ]; then
+        bounce_cnt=$((bounce_cnt + 1))
+    fi
+
+    # Query neighbor count on cell change, forced check, or every 300s
+    neighbors="$prev_nbr"
+    if [ "$force_nbr" -eq 1 ] || [ "$cell_changed" -eq 1 ] || [ $((epoch - last_nbr_ep)) -ge 300 ]; then
+        n_res=$(count_neighbors)
+        if [ "$n_res" != "-1" ]; then
+            neighbors="$n_res"
+            last_nbr_ep="$epoch"
+        fi
+    fi
+
+    # Check if tower / TAC are already known
+    tower_known=0
+    tac_known=0
+    if [ "$enb" != "0" ] && grep -q ",${plmn},.*,${tac},${enb},${band}," "$KNOWN_DB" 2>/dev/null; then
+        tower_known=1
+    fi
+    if [ -n "$tac" ] && grep -q ",${plmn},.*,${tac}," "$KNOWN_DB" 2>/dev/null; then
+        tac_known=1
+    fi
+
+    # Compute passive Stingray / anomaly risk score
+    risk=0
+    flags=""
+    add_flag() {
+        risk=$((risk + $2))
+        if [ -z "$flags" ]; then flags="$1"; else flags="${flags};$1"; fi
+    }
+
+    # 1. RAT Downgrade (4G/5G -> 2G/3G)
+    case "$cellmode" in
+        *GSM*|*WCDMA*|*2G*|*3G*)
+            add_flag "RAT_DOWNGRADE(${cellmode})" 50
+            ;;
+    esac
+
+    # 2. Brand-new unknown tower with suspiciously strong signal (>= -68 dBm)
+    if [ "$tower_known" -eq 0 ] && [ "$enb" != "0" ]; then
+        if echo "$lte_rsrp" | grep -Eq '^-[0-9]+$' && [ "$lte_rsrp" -ge -68 ]; then
+            add_flag "STRONG_UNKNOWN_TOWER(${lte_rsrp}dBm)" 40
+        else
+            add_flag "NEW_TOWER" 0
+        fi
+    fi
+
+    # 3. Unknown TAC (when we already have at least 1 known TAC in DB)
+    db_lines=$(wc -l < "$KNOWN_DB" 2>/dev/null || echo 1)
+    if [ "$db_lines" -gt 1 ] && [ "$tac_known" -eq 0 ] && [ -n "$tac" ]; then
+        add_flag "UNKNOWN_TAC(${tac})" 20
+    fi
+
+    # 4. Zero neighbors reported on active LTE/5G cell
+    if [ "$neighbors" = "0" ] && [ "$enb" != "0" ]; then
+        add_flag "ZERO_NEIGHBORS" 25
+    fi
+
+    # 5. Rapid cell bouncing (>4 changes in 2 min)
+    if [ "$bounce_cnt" -ge 5 ]; then
+        add_flag "RAPID_BOUNCE(${bounce_cnt}/2m)" 15
+    fi
+
+    # Update persistent known-towers DB only on new tower or cell change
+    if [ "$tower_known" -eq 0 ] || [ "$cell_changed" -eq 1 ]; then
+        update_known_db "$now" "$plmn" "$op" "$tac" "$enb" "$band" "$pci" "$lte_rsrp" "$nr_band" || true
+    fi
+
+    # Append to RAM wardriving log
+    echo "${now},${epoch},${plmn},${op},${rat},${cellmode},${tac},${enb},${sector},${cellid},${pci},${band},${earfcn},${lte_rsrp},${lte_rsrq},${lte_sinr},${nr_band},${nr_arfcn},${nr_rsrp},${nr_sinr},${neighbors},${ant_gpio},${risk},${flags}" >> "$WARDRIVE_CSV"
+    if [ "$(wc -l < "$WARDRIVE_CSV")" -gt 10100 ]; then
+        { head -n 1 "$WARDRIVE_CSV"; tail -n 10000 "$WARDRIVE_CSV"; } > "${WARDRIVE_CSV}.tmp" && mv "${WARDRIVE_CSV}.tmp" "$WARDRIVE_CSV"
+    fi
+
+    # Raise alert if risk >= 40
+    if [ "$risk" -ge 40 ]; then
+        msg="[ALERT risk=${risk}] ${now} op=${op} mode=${cellmode} tac=${tac} eNB=${enb} PCI=${pci} B${band} RSRP=${lte_rsrp}dBm nbr=${neighbors} flags=${flags}"
+        echo "$msg" >> "$ALERTS_LOG"
+        logger -t cell-guard -p daemon.warn "$msg"
+        if [ "$(wc -l < "$ALERTS_LOG")" -gt 500 ]; then
+            tail -n 400 "$ALERTS_LOG" > "${ALERTS_LOG}.tmp" && mv "${ALERTS_LOG}.tmp" "$ALERTS_LOG"
+        fi
+    fi
+
+    # Save state
+    cat <<ST > "$STATE_FILE"
+prev_rat='$rat'
+prev_enb='$enb'
+prev_tac='$tac'
+prev_pci='$pci'
+prev_band='$band'
+prev_nbr='$neighbors'
+last_nbr_ep='$last_nbr_ep'
+bounce_cnt='$bounce_cnt'
+bounce_win='$bounce_win'
+ST
+}
+
+cmd_status() {
+    init_files
+    last=$(tail -n 1 "$WARDRIVE_CSV")
+    towers=$(( $(wc -l < "$KNOWN_DB") - 1 ))
+    samples=$(( $(wc -l < "$WARDRIVE_CSV") - 1 ))
+    alerts=$(wc -l < "$ALERTS_LOG")
+    echo "=== Cell-Guard (Passive Stingray Detector & Wardriving Logger) ==="
+    echo "Known towers: $towers  |  RAM samples: $samples  |  Alerts: $alerts"
+    if [ "$samples" -gt 0 ]; then
+        echo "$last" | awk -F, '{
+            printf "Time:      %s\n", $1
+            printf "Operator:  %s (PLMN %s) | Mode: %s (%s)\n", $4, $3, $5, $6
+            printf "Tower:     eNB %s (sector %s, PCI %s, TAC %s)\n", $8, $9, $11, $7
+            printf "LTE:       Band %s (EARFCN %s) | RSRP %s dBm | RSRQ %s dB | SINR %s\n", $12, $13, $14, $15, $16
+            printf "5G NR:     Band %s (ARFCN %s) | RSRP %s dBm | SINR %s\n", ($17==""?"none":$17), ($18==""?"-":$18), ($19==""?"-":$19), ($20==""?"-":$20)
+            printf "Neighbors: %s | GPIO ant=%s\n", $21, $22
+            printf "Security:  risk=%s | flags=%s\n", $23, ($24==""?"CLEAN":$24)
+        }'
+    else
+        echo "No samples yet."
+    fi
+}
+
+cmd_towers() {
+    init_files
+    echo "=== Discovered Towers ($KNOWN_DB) ==="
+    awk -F, 'NR==1 { printf "%-19s %-10s %-6s %-8s %-5s %-5s %-6s %-4s %-5s\n", "LAST_SEEN","PLMN","TAC","eNB","BAND","PCI","BEST","5G","HITS"; next }
+    { printf "%-19s %-10s %-6s %-8s B%-4s %-5s %-6s %-4s %-5s\n", $2,$3,$5,$6,$7,$8,$9,($10=="1"?"YES":"no"),$11 }' "$KNOWN_DB"
+}
+
+case "${1:-status}" in
+    daemon)
+        init_files
+        sample_once 1
+        while :; do
+            sleep 30
+            sample_once 0 || true
+        done
+        ;;
+    once)
+        sample_once 1
+        cmd_status
+        ;;
+    status)
+        cmd_status
+        ;;
+    towers)
+        cmd_towers
+        ;;
+    alerts)
+        init_files
+        if [ -s "$ALERTS_LOG" ]; then
+            tail -n "${2:-30}" "$ALERTS_LOG"
+        else
+            echo "No Stingray/anomaly alerts logged (CLEAN)."
+        fi
+        ;;
+    log)
+        init_files
+        head -n 1 "$WARDRIVE_CSV"
+        tail -n "${2:-15}" "$WARDRIVE_CSV"
+        ;;
+    export)
+        init_files
+        cat "$WARDRIVE_CSV"
+        ;;
+    *)
+        echo "Usage: cell-guard {status|towers|alerts|log [N]|once|export|daemon}"
+        exit 1
+        ;;
+esac

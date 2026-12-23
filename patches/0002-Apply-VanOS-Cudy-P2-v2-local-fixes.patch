@@ -1,0 +1,399 @@
+From f2c8c0cc6f4b0a4158887b6e69e612b3987cb338 Mon Sep 17 00:00:00 2001
+From: VanOS Builder <local@localhost>
+Date: Wed, 23 Dec 2026 20:48:13 +0100
+Subject: [PATCH 2/2] Apply VanOS Cudy P2 v2 local fixes
+
+---
+ package/network/utils/comgt/files/ncm.json    |  2 +-
+ .../linux/mediatek/dts/mt7981b-cudy-p2-v2.dts | 10 ------
+ .../base-files/etc/board.d/03_gpio_switches   |  7 ++--
+ .../etc/hotplug.d/ieee80211/11_fix_wifi_mac   |  1 +
+ .../etc/init.d/internet-led-monitor           |  1 +
+ .../base-files/etc/init.d/modem-monitor       |  1 +
+ .../filogic/base-files/etc/init.d/sprd-modem  |  1 +
+ .../etc/uci-defaults/15_sprd-pcie-modem       |  2 ++
+ .../base-files/lib/upgrade/platform.sh        |  1 +
+ .../filogic/base-files/usr/sbin/modem-status  | 33 ++++++++++---------
+ .../base-files/usr/sbin/sprd-modem-connect    | 28 ++++++++++++----
+ .../resources/view/modem/config.js            |  8 +++--
+ .../resources/view/status/modem.js            | 12 ++++---
+ target/linux/mediatek/image/filogic.mk        |  2 +-
+ 14 files changed, 63 insertions(+), 46 deletions(-)
+
+diff --git a/package/network/utils/comgt/files/ncm.json b/package/network/utils/comgt/files/ncm.json
+index 8750938..cdfd8c0 100644
+--- a/package/network/utils/comgt/files/ncm.json
++++ b/package/network/utils/comgt/files/ncm.json
+@@ -160,7 +160,7 @@
+ 			"AT+CFUN=1"
+ 		],
+ 		"configure": [
+-			"AT+CGDCONT=${profile},\\\\\\\"${pdptype}\\\\\\\"${apn:+,\\\\\\\"$apn\\\\\\\"}"
++			"AT+CGDCONT=${profile},\\\"${pdptype}\\\"${apn:+,\\\"$apn\\\"}"
+ 		],
+ 		"connect": "AT+CGACT=1,${profile}",
+ 		"disconnect": "AT+CGACT=0,${profile}"
+diff --git a/target/linux/mediatek/dts/mt7981b-cudy-p2-v2.dts b/target/linux/mediatek/dts/mt7981b-cudy-p2-v2.dts
+index 2689761..4c7f456 100644
+--- a/target/linux/mediatek/dts/mt7981b-cudy-p2-v2.dts
++++ b/target/linux/mediatek/dts/mt7981b-cudy-p2-v2.dts
+@@ -89,17 +89,7 @@
+ 			gpios = <&pio 5 GPIO_ACTIVE_LOW>;
+ 		};
+ 
+-		5gpwr {
+-			gpio-export,name = "5gpwr";
+-			gpio-export,output = <1>;
+-			gpios = <&pio 6 GPIO_ACTIVE_LOW>;
+-		};
+ 
+-		usb5g {
+-			gpio-export,name = "usb5g";
+-			gpio-export,output = <0>;
+-			gpios = <&pio 8 GPIO_ACTIVE_HIGH>;
+-		};
+ 
+ 		ant {
+ 			gpio-export,name = "ant";
+diff --git a/target/linux/mediatek/filogic/base-files/etc/board.d/03_gpio_switches b/target/linux/mediatek/filogic/base-files/etc/board.d/03_gpio_switches
+index 01606b6..318187d 100644
+--- a/target/linux/mediatek/filogic/base-files/etc/board.d/03_gpio_switches
++++ b/target/linux/mediatek/filogic/base-files/etc/board.d/03_gpio_switches
+@@ -26,12 +26,11 @@ zbtlink,zbt-z8106ax-t)
+ 	ucidef_add_gpio_switch "4g" "Power modem" "4g" "1"
+ 	ucidef_add_gpio_switch "sim" "SIM" "sim" "1"
+ 	;;
+-esac
+-
+ cudy,p2-v2)
+-	ucidef_add_gpio_switch "5gpwr" "Modem power" "5gpwr" "0"
+-	ucidef_add_gpio_switch "usb5g" "Modem USB/5G" "usb5g" "1"
++	ucidef_add_gpio_switch "ant" "External cellular antenna" "ant" "0"
+ 	;;
++esac
++
+ board_config_flush
+ 
+ exit 0
+diff --git a/target/linux/mediatek/filogic/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac b/target/linux/mediatek/filogic/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac
+index 730d674..928cded 100644
+--- a/target/linux/mediatek/filogic/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac
++++ b/target/linux/mediatek/filogic/base-files/etc/hotplug.d/ieee80211/11_fix_wifi_mac
+@@ -88,6 +88,7 @@ case "$board" in
+ 		addr=$(mtd_get_mac_binary "Factory" 0x8000)
+ 		[ "$PHYNBR" = "1" ] && macaddr_add $addr 1 > /sys${DEVPATH}/macaddress
+ 		;;
++	cudy,p2-v2|\
+ 	cudy,ap3000outdoor-v1|\
+ 	cudy,ap3000wall-v1|\
+ 	cudy,ap3000-v1|\
+diff --git a/target/linux/mediatek/filogic/base-files/etc/init.d/internet-led-monitor b/target/linux/mediatek/filogic/base-files/etc/init.d/internet-led-monitor
+index 09dca07..3fc6503 100755
+--- a/target/linux/mediatek/filogic/base-files/etc/init.d/internet-led-monitor
++++ b/target/linux/mediatek/filogic/base-files/etc/init.d/internet-led-monitor
+@@ -3,6 +3,7 @@ START=98
+ USE_PROCD=1
+ 
+ start_service() {
++	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "cudy,p2-v2" ] || return 0
+ 	procd_open_instance
+ 	procd_set_param command /bin/sh -c 'while true; do /usr/sbin/internet-led-status >/dev/null 2>&1; sleep 5; done'
+ 	procd_set_param respawn 60 5 0
+diff --git a/target/linux/mediatek/filogic/base-files/etc/init.d/modem-monitor b/target/linux/mediatek/filogic/base-files/etc/init.d/modem-monitor
+index 0fff462..6aaf8ef 100755
+--- a/target/linux/mediatek/filogic/base-files/etc/init.d/modem-monitor
++++ b/target/linux/mediatek/filogic/base-files/etc/init.d/modem-monitor
+@@ -3,6 +3,7 @@ START=99
+ USE_PROCD=1
+ 
+ start_service() {
++	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "cudy,p2-v2" ] || return 0
+ 	procd_open_instance
+ 	procd_set_param command /bin/sh -c 'while [ ! -c /dev/stty_nr31 ]; do sleep 2; done; while true; do /usr/sbin/modem-status >/dev/null 2>&1; /usr/sbin/modem-led-status >/dev/null 2>&1; sleep 5; done'
+ 	procd_set_param respawn 60 5 0
+diff --git a/target/linux/mediatek/filogic/base-files/etc/init.d/sprd-modem b/target/linux/mediatek/filogic/base-files/etc/init.d/sprd-modem
+index cbc5da5..00e68bc 100755
+--- a/target/linux/mediatek/filogic/base-files/etc/init.d/sprd-modem
++++ b/target/linux/mediatek/filogic/base-files/etc/init.d/sprd-modem
+@@ -8,6 +8,7 @@ service_triggers() {
+ }
+ 
+ start_service() {
++	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "cudy,p2-v2" ] || return 0
+ 	procd_open_instance
+ 	procd_set_param command /usr/sbin/sprd-modem-connect
+ 	procd_set_param term_timeout 5
+diff --git a/target/linux/mediatek/filogic/base-files/etc/uci-defaults/15_sprd-pcie-modem b/target/linux/mediatek/filogic/base-files/etc/uci-defaults/15_sprd-pcie-modem
+index 31c3ead..ebe32e0 100755
+--- a/target/linux/mediatek/filogic/base-files/etc/uci-defaults/15_sprd-pcie-modem
++++ b/target/linux/mediatek/filogic/base-files/etc/uci-defaults/15_sprd-pcie-modem
+@@ -11,6 +11,7 @@ cudy,p2-v2)
+ 	uci batch <<-EOF
+ 		set network.modem=interface
+ 		set network.modem.proto='dhcp'
++		set network.modem.auto='0'
+ 		set network.modem.device='pcie0'
+ 		set network.modem.apn='internet'
+ 		set network.modem.pdptype='IPV4V6'
+@@ -20,6 +21,7 @@ cudy,p2-v2)
+ 
+ 		set network.modem6=interface
+ 		set network.modem6.proto='dhcpv6'
++		set network.modem6.auto='0'
+ 		set network.modem6.device='pcie0'
+ 		set network.modem6.reqaddress='try'
+ 		set network.modem6.reqprefix='no'
+diff --git a/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh b/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
+index 52432df..8c81d5f 100644
+--- a/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
++++ b/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
+@@ -232,6 +232,7 @@ platform_do_upgrade() {
+ 		CI_KERNPART="linux"
+ 		nand_do_upgrade "$1"
+ 		;;
++	cudy,p2-v2|\
+ 	buffalo,wsr-6000ax8|\
+ 	cudy,wr3000h-v1|\
+ 	cudy,wr3000p-v1|\
+diff --git a/target/linux/mediatek/filogic/base-files/usr/sbin/modem-status b/target/linux/mediatek/filogic/base-files/usr/sbin/modem-status
+index 73ac961..a666c35 100755
+--- a/target/linux/mediatek/filogic/base-files/usr/sbin/modem-status
++++ b/target/linux/mediatek/filogic/base-files/usr/sbin/modem-status
+@@ -1,10 +1,12 @@
+ #!/bin/sh
+ LOCK=/var/lock/modem-status.lock
+-PORT="/dev/stty_nr31"
++PORT="$(uci -q get network.modem.atport)"
++PORT="${PORT:-/dev/stty_nr31}"
+ CACHE="/tmp/modem-status.json"
+ mkdir -p /var/lock
+-exec 200>"$LOCK"
+-flock -n 200 || exit 0
++umask 077
++exec 9>"$LOCK"
++flock -n 9 || exit 0
+ [ -c "$PORT" ] || { echo '{"error":"no port"}'; exit 0; }
+ 
+ json_escape() {
+@@ -37,24 +39,25 @@ COPS=$(at "AT+COPS?" 2)
+ OP=$(echo "$COPS" | grep '+COPS:' | awk -F, '{print $3}' | tr -d '"\r')
+ RAT=$(echo "$COPS" | grep '+COPS:' | awk -F, '{print $4}' | tr -d '\r')
+ case "$RAT" in 7) RAT="4G LTE";; 9) RAT="5G NSA";; 12|13) RAT="5G SA";; *) RAT="$RAT";; esac
+-LINE=$(at "AT+SGCELLINFOEX" 2 2>/dev/null | grep '+SGCELLINFOEX:' | sed 's/+SGCELLINFOEX://')
++LINE=$(at "AT+SGCELLINFOEX" 2 2>/dev/null | grep '+SGCELLINFOEX:' | tail -n 1 | sed 's/+SGCELLINFOEX://')
+ CELLMODE="" DUPLEX="" BAND="" SGCELLID="" PCI="" EARFCN=""
+ LTE_RSRP="" LTE_RSRQ="" LTE_SINR="" NR_RSRP="" NR_RSRQ="" NR_SINR="" NR_BAND="" NR_ARFCN=""
+ if [ -n "$LINE" ]; then
+ 	CELLMODE=$(echo "$LINE" | awk -F, '{print $1}' | tr -d '\r')
+ 	DUPLEX=$(echo "$LINE" | awk -F, '{print $2}' | tr -d '\r')
+-	EARFCN=$(echo "$LINE" | awk -F, '{print $3}' | tr -d '\r')
+-	BAND=$(echo "$LINE" | awk -F, '{print $4}' | tr -d '\r')
++	EARFCN=$(echo "$LINE" | awk -F, '{print $9}' | tr -d '\r')
++	BAND=$(echo "$LINE" | awk -F, '{print $10}' | tr -d '\r')
+ 	SGCELLID=$(echo "$LINE" | awk -F, '{print $5}' | tr -d '\r')
+ 	PCI=$(echo "$LINE" | awk -F, '{print $6}' | tr -d '\r')
+-	LTE_RSRP=$(echo "$LINE" | awk -F, '{print $14}' | tr -d '\r')
+-	LTE_RSRQ=$(echo "$LINE" | awk -F, '{print $15}' | tr -d '\r')
+-	LTE_SINR=$(echo "$LINE" | awk -F, '{print $16}' | tr -d '\r')
+-	NR_RSRP=$(echo "$LINE" | awk -F, '{print $30}' | tr -d '\r')
+-	NR_RSRQ=$(echo "$LINE" | awk -F, '{print $31}' | tr -d '\r')
+-	NR_SINR=$(echo "$LINE" | awk -F, '{print $32}' | tr -d '\r')
+-	NR_ARFCN=$(echo "$LINE" | awk -F, '{print $34}' | tr -d '\r')
+-	NR_BAND=$(echo "$LINE" | awk -F, '{print $35}' | tr -d '\r')
++	LTE_RSRP=$(echo "$LINE" | awk -F, '{print $15}' | tr -d '\r')
++	LTE_RSRQ=$(echo "$LINE" | awk -F, '{print $16}' | tr -d '\r')
++	LTE_SINR=$(echo "$LINE" | awk -F, '{print $17}' | tr -d '\r')
++	case "$CELLMODE" in
++		*5G*|*NR5G*)
++			BAND=$(echo "$LINE" | awk -F, '{print $8}' | tr -d '\r')
++			EARFCN=$(echo "$LINE" | awk -F, '{print $7}' | tr -d '\r')
++			;;
++	esac
+ fi
+ SIM=$(at "AT+CPIN?" 1 | grep '+CPIN:' | sed 's/+CPIN: //' | tr -d '\r')
+ ICCID=$(at "AT+ICCID" 1 | grep '+ICCID:' | sed 's/+ICCID: //' | tr -d '\r')
+@@ -69,6 +72,6 @@ UPTIME=$(ifstatus modem 2>/dev/null | grep '"uptime"' | awk -F: '{print $2}' | t
+ tmp=$(mktemp /tmp/modem-status.json.XXXXXX) || exit 1
+ printf '{"sim":"%s","reg":"%s","operator":"%s","rat":"%s","cellmode":"%s","duplex":"%s","band":"%s","cellid":"%s","pci":"%s","tac":"%s","earfcn":"%s","lte_rsrp":"%s","lte_rsrq":"%s","lte_sinr":"%s","nr_rsrp":"%s","nr_rsrq":"%s","nr_sinr":"%s","nr_band":"%s","nr_arfcn":"%s","model":"%s","iccid":"%s","ip":"%s","ip6":"%s","dns1":"%s","dns2":"%s","gw":"%s","uptime":"%s"}' \
+ 	"$(json_escape "${SIM:-?}")" "$(json_escape "${REG:-?}")" "$(json_escape "${OP:-}")" "$(json_escape "${RAT:-}")" "$(json_escape "${CELLMODE:-}")" "$(json_escape "${DUPLEX:-}")" "$(json_escape "${BAND:-}")" "$(json_escape "${SGCELLID:-}")" "$(json_escape "${PCI:-}")" "$(json_escape "${TAC:-}")" "$(json_escape "${EARFCN:-}")" "$(json_escape "${LTE_RSRP:-}")" "$(json_escape "${LTE_RSRQ:-}")" "$(json_escape "${LTE_SINR:-}")" "$(json_escape "${NR_RSRP:-}")" "$(json_escape "${NR_RSRQ:-}")" "$(json_escape "${NR_SINR:-}")" "$(json_escape "${NR_BAND:-}")" "$(json_escape "${NR_ARFCN:-}")" "$(json_escape "${MODEL:-}")" "$(json_escape "${ICCID:-}")" "$(json_escape "${IP:-}")" "$(json_escape "${IP6:-}")" "$(json_escape "${DNS1:-}")" "$(json_escape "${DNS2:-}")" "$(json_escape "${GW:-}")" "$(json_escape "${UPTIME:-}")" > "$tmp"
+-chmod 0644 "$tmp" 2>/dev/null || true
++chmod 0600 "$tmp" 2>/dev/null || true
+ mv -f "$tmp" "$CACHE"
+ cat "$CACHE"
+\ No newline at end of file
+diff --git a/target/linux/mediatek/filogic/base-files/usr/sbin/sprd-modem-connect b/target/linux/mediatek/filogic/base-files/usr/sbin/sprd-modem-connect
+index 90afd41..b133b41 100755
+--- a/target/linux/mediatek/filogic/base-files/usr/sbin/sprd-modem-connect
++++ b/target/linux/mediatek/filogic/base-files/usr/sbin/sprd-modem-connect
+@@ -16,8 +16,8 @@ pdn="${pdn:-1}"
+ pdptype=$(echo "$pdptype" | tr 'a-z' 'A-Z')
+ 
+ mkdir -p /var/lock
+-exec 200>"$LOCK"
+-flock -x 200
++exec 9>"$LOCK"
++flock -x 9
+ 
+ sprd_at_cmd() {
+ 	local cmd="$1"
+@@ -56,13 +56,16 @@ unlock_pin() {
+ 		[ -n "$pin" ] || { logger -t "sprd-modem" "SIM PIN required"; return 1; }
+ 		logger -t "sprd-modem" "unlocking SIM PIN"
+ 		cpin_resp=$(sprd_at_cmd "AT+CPIN=$pin" 5)
+-		echo "$cpin_resp" | grep -qi "OK" || { logger -t "sprd-modem" "PIN failed: $cpin_resp"; return 1; }
++		echo "$cpin_resp" | grep -qi "OK" || { logger -t "sprd-modem" "SIM PIN was not accepted"; return 1; }
+ 		sleep 3
+ 	elif echo "$cpin_status" | grep -q "READY"; then
+ 		logger -t "sprd-modem" "SIM ready"
+ 	elif echo "$cpin_status" | grep -q "SIM PUK"; then
+ 		logger -t "sprd-modem" "SIM PUK locked"
+ 		return 1
++	else
++		logger -t "sprd-modem" "SIM state not ready"
++		return 1
+ 	fi
+ 	return 0
+ }
+@@ -72,6 +75,19 @@ case "$pdptype" in
+ 	*) logger -t "sprd-modem" "invalid pdptype: $pdptype"; exit 1 ;;
+ esac
+ 
++case "$pdn" in
++	''|*[!0-9]*) logger -t "sprd-modem" "invalid PDN"; exit 1 ;;
++esac
++[ "$pdn" -ge 1 ] && [ "$pdn" -le 16 ] || exit 1
++printf '%s' "$apn" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$' || {
++	logger -t "sprd-modem" "invalid APN"; exit 1;
++}
++[ -z "$pin" ] || printf '%s' "$pin" | grep -Eq '^[0-9]{4,8}$' || exit 1
++case "$SPRD_AT_PORT" in
++	/dev/stty_nr31) ;;
++	*) logger -t "sprd-modem" "this build uses the SPRD PCIe AT port only"; exit 1 ;;
++esac
++
+ logger -t "sprd-modem" "config: apn=$apn pdptype=$pdptype pdn=$pdn"
+ wait_for_path char "$SPRD_AT_PORT" 30 || { logger -t "sprd-modem" "no AT port $SPRD_AT_PORT"; exit 1; }
+ wait_for_path dir "/sys/class/net/$IFACE" 30 || { logger -t "sprd-modem" "no netdev $IFACE"; exit 1; }
+@@ -101,24 +117,22 @@ sprd_at_cmd "AT^NDISDUN=\"vpcie0\",0,${pdn}" 5 >/dev/null
+ j=0
+ while [ "$j" -lt 30 ]; do
+ 	resp=$(sprd_at_cmd "AT^NDISDUN=\"vpcie0\",1,${pdn}" 3)
+-	if echo "$resp" | grep -qi "ERROR"; then
++	if ! echo "$resp" | grep -q "OK"; then
+ 		sprd_at_cmd "AT^NDISDUN=\"vpcie0\",0,${pdn}" 3 >/dev/null
+ 		sleep 1
+ 	else
+ 		logger -t "sprd-modem" "dial ok, starting DHCP interfaces"
+ 		ip link set "$IFACE" up
+-		flock -u 200 2>/dev/null || true
++		flock -u 9 2>/dev/null || true
+ 		case "$pdptype" in
+ 			IP)
+ 				ifdown modem6 2>/dev/null || true
+-				killall odhcp6c 2>/dev/null || true
+ 				ip -6 addr flush dev "$IFACE" scope global 2>/dev/null || true
+ 				ifup modem 2>/dev/null || true
+ 				logger -t "sprd-modem" "IPv4-only mode, modem6 disabled"
+ 				;;
+ 			IPV6)
+ 				ifdown modem 2>/dev/null || true
+-				killall udhcpc 2>/dev/null || true
+ 				ifup modem6 2>/dev/null || true
+ 				logger -t "sprd-modem" "IPv6-only mode, modem disabled"
+ 				;;
+diff --git a/target/linux/mediatek/filogic/base-files/www/luci-static/resources/view/modem/config.js b/target/linux/mediatek/filogic/base-files/www/luci-static/resources/view/modem/config.js
+index 6182339..16f2f3b 100644
+--- a/target/linux/mediatek/filogic/base-files/www/luci-static/resources/view/modem/config.js
++++ b/target/linux/mediatek/filogic/base-files/www/luci-static/resources/view/modem/config.js
+@@ -1,17 +1,18 @@
+ 'use strict';
+ 'require form';
+ 'require uci';
++'require view';
+ 
+ function validateApn(value) {
+ 	return /^[A-Za-z0-9.-]{1,100}$/.test(value) && value.charAt(0) !== '.' && value.charAt(value.length - 1) !== '.' && value.indexOf('..') === -1;
+ }
+ 
+-return L.view.extend({
++return view.extend({
+ 	title: _('Modem Settings'),
+ 	description: _('Configure 5G modem parameters. Use Save & Apply to restart the modem.'),
+ 
+ 	load: function() {
+-		return L.uci.load('network');
++		return uci.load('network');
+ 	},
+ 
+ 	render: function() {
+@@ -39,7 +40,8 @@ return L.view.extend({
+ 
+ 		o = s.option(form.Value, 'atport', _('AT Command Port'));
+ 		o.placeholder = '/dev/stty_nr31'; o.default = '/dev/stty_nr31'; o.rmempty = true;
+-		o.validate = function(section_id, value) { return !value || /^\/dev\/(stty_nr|ttyUSB|ttyACM)[0-9]+$/.test(value) ? true : _('Invalid AT command port'); };
++		o.readonly = true;
++		o.validate = function(section_id, value) { return !value || value === '/dev/stty_nr31' ? true : _('This build requires /dev/stty_nr31'); };
+ 
+ 		return m.render();
+ 	}
+diff --git a/target/linux/mediatek/filogic/base-files/www/luci-static/resources/view/status/modem.js b/target/linux/mediatek/filogic/base-files/www/luci-static/resources/view/status/modem.js
+index 988e38f..d59d6cb 100644
+--- a/target/linux/mediatek/filogic/base-files/www/luci-static/resources/view/status/modem.js
++++ b/target/linux/mediatek/filogic/base-files/www/luci-static/resources/view/status/modem.js
+@@ -1,6 +1,8 @@
+ 'use strict';
+ 'require fs';
+ 'require ui';
++'require view';
++'require poll';
+ 
+ function esc(s) {
+ 	return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+@@ -31,9 +33,9 @@ function upFmt(s) {
+ }
+ function v(d, k) { return d[k] && d[k] !== '?' && d[k] !== '' ? esc(d[k]) : '-'; }
+ 
+-return L.view.extend({
++return view.extend({
+ 	title: _('Mobile Network'),
+-	description: _('5G modem status'),
++	description: _('Serving-record measurements. NSA values are not independently verified NR readings; raw SINR scaling is unconfirmed.'),
+ 	load: function() {
+ 		return fs.read('/tmp/modem-status.json').then(function(data) {
+ 			try { return JSON.parse(data.trim()); } catch(e) { return { error: 'waiting' }; }
+@@ -53,13 +55,13 @@ return L.view.extend({
+ 			var html = '';
+ 			html += sec(_('Connection'), [[_('SIM Status'),v(d,'sim')],[_('Registration'),v(d,'reg')],[_('Operator'),v(d,'operator')],[_('Network Type'),v(d,'rat')],[_('Mode'),v(d,'cellmode')],[_('Uptime'),upFmt(d.uptime)]]);
+ 			html += sec(_('Cell Info'), [[_('Duplex'),v(d,'duplex')],[_('Band'),v(d,'band')],[_('EARFCN'),v(d,'earfcn')],[_('Cell ID'),v(d,'cellid')],[_('PCI'),v(d,'pci')],[_('TAC'),v(d,'tac')]]);
+-			html += sec(_('LTE Signal'), [[_('RSRP'),d.lte_rsrp&&d.lte_rsrp!==''?bars(d.lte_rsrp,'rsrp'):'-'],[_('RSRQ'),d.lte_rsrq?esc(d.lte_rsrq)+' dB':'-'],[_('SINR'),d.lte_sinr?esc(d.lte_sinr)+' dB':'-']]);
+-			if (d.nr_rsrp && d.nr_rsrp !== '') html += sec(_('5G NR Signal'), [[_('RSRP'),bars(d.nr_rsrp,'rsrp')],[_('RSRQ'),v(d,'nr_rsrq')+(d.nr_rsrq&&d.nr_rsrq!==''?' dB':'')],[_('SINR'),v(d,'nr_sinr')+(d.nr_sinr&&d.nr_sinr!==''?' dB':'')],[_('NR Band'),v(d,'nr_band')],[_('NR ARFCN'),v(d,'nr_arfcn')]]);
++			html += sec(_('Serving radio measurements'), [[_('RSRP'),d.lte_rsrp&&d.lte_rsrp!==''?bars(d.lte_rsrp,'rsrp'):'-'],[_('RSRQ'),d.lte_rsrq?esc(d.lte_rsrq)+' (raw)':'-'],[_('SINR'),d.lte_sinr?esc(d.lte_sinr)+' (raw)':'-']]);
++			if (d.nr_rsrp && d.nr_rsrp !== '') html += sec(_('5G NR Signal'), [[_('RSRP'),bars(d.nr_rsrp,'rsrp')],[_('RSRQ'),v(d,'nr_rsrq')+(d.nr_rsrq&&d.nr_rsrq!==''?' (raw)':'')],[_('SINR'),v(d,'nr_sinr')+(d.nr_sinr&&d.nr_sinr!==''?' (raw)':'')],[_('NR Band'),v(d,'nr_band')],[_('NR ARFCN'),v(d,'nr_arfcn')]]);
+ 			html += sec(_('Device'), [[_('Modem Model'),v(d,'model')],[_('ICCID'),v(d,'iccid')]]);
+ 			c.innerHTML = html;
+ 		}
+ 		fill(data);
+-		L.Poll.add(function() {
++		poll.add(function() {
+ 			fs.read('/tmp/modem-status.json').then(function(raw) {
+ 				try { fill(JSON.parse(raw.trim())); } catch(e) {}
+ 			}).catch(function() {});
+diff --git a/target/linux/mediatek/image/filogic.mk b/target/linux/mediatek/image/filogic.mk
+index 0d97144..873cffa 100644
+--- a/target/linux/mediatek/image/filogic.mk
++++ b/target/linux/mediatek/image/filogic.mk
+@@ -1580,10 +1580,10 @@ define Device/cudy_p2-v2
+   DEVICE_VARIANT := v2
+   DEVICE_DTS := mt7981b-cudy-p2-v2
+   DEVICE_DTS_DIR := ../dts
+-  SUPPORTED_DEVICES += R91
+   DEVICE_DTS_LOADADDR := 0x44000000
+   BLOCKSIZE := 128k
+   PAGESIZE := 2048
++  UBINIZE_OPTS := -E 5
+   IMAGE_SIZE := 65536k
+   KERNEL_IN_UBI := 1
+   KERNEL := kernel-bin | lzma | \
+-- 
+2.47.3
+
