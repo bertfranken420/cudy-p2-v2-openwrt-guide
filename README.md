@@ -1,6 +1,6 @@
-# Cudy P2 V2 (EU) — Hardware Teardown, RF Antenna Routing, 4× SMA Mod & OpenWrt 25.12.7 Guide
+# Cudy P2 V2 (EU) — Hardware Teardown, RF Antenna Routing & OpenWrt 25.12.7 Guide
 
-Complete hardware teardown, internal PCB & coax connector map, live RF proof of the **MT7981 GPIO 7** external antenna switch, **4× SMA full-band mod** instructions, **MeiG SRM810-EU (Unisoc V510)** AT command cheatsheet, and clean **OpenWrt `v25.12.7`** patches for the **Cudy P2 V2 (EU)** 5G router.
+Hardware teardown, internal PCB & coax connector map, live RF proof of the **MT7981 GPIO 7** external antenna switch, **MeiG SRM810-EU (Unisoc V510)** AT command cheatsheet, and **OpenWrt `v25.12.7`** patches for the **Cudy P2 V2 (EU)** 5G router.
 
 ---
 
@@ -103,19 +103,9 @@ Tested live on OpenWrt using `AT+SPENGMD=0,6,0` (0.01 dBm per-chain LTE RX0/RX1 
 
 ---
 
-## 5. 4× SMA Full-Band Mod (External 4G + 5G Everywhere)
+## 5. OpenWrt `v25.12.7` Build Patches
 
-To bring **700–2700+ MHz (4G + low/mid 5G)** outside as well (essential for 5G NSA anchors and remote/vanlife areas):
-
-1. Order **2× `IPEX-1 (U.FL) to SMA Female bulkhead` pigtails** (`1.13 mm` or `RG178`, `15–20 cm`, `50 Ω` — **not** MHF4 and **not** RP-SMA).
-2. Unplug the internal grey (`ANT0` / `JH0`) and black (`ANT2` / `JH2`) coax leads on the **bottom of the PCB** ([photo](photos/29-pcb-bottom-ant0-ant2-ant4-closeup-1.jpg)).
-3. Snap in the 2× new IPEX-1 pigtails, mount the 2× SMA bulkheads in `6.5 mm` holes on the rear shell, and pair all 4 SMA ports with a **4×4 MIMO wideband antenna** (e.g. Poynting MIMO-4-4 / Teltonika 4×4) or **2×2 wideband (700–2700 MHz) + 2×2 3.5 GHz n78**.
-
----
-
-## 6. Clean OpenWrt `v25.12.7` Build Patches
-
-The [`patches/`](patches/) directory contains clean, stripped patches (zero personal configs, keys, or credentials) adding **Cudy P2 V2** DTS, GPIO 7 `ant` switch, and `kmod-sprd-pcie` (`Linux 6.12.122`) cleanly on top of upstream **`OpenWrt v25.12.7`**:
+The [`patches/`](patches/) directory contains patches adding **Cudy P2 V2** DTS, GPIO 7 `ant` switch, and `kmod-sprd-pcie` (`Linux 6.12.122`) on top of upstream **`OpenWrt v25.12.7`**:
 
 ```sh
 git clone --depth 1 --branch v25.12.7 https://git.openwrt.org/openwrt/openwrt.git
@@ -129,7 +119,7 @@ make -j$(nproc)
 
 ---
 
-## 7. MeiG SRM810-EU (Unisoc V510) AT Command Cheatsheet
+## 6. MeiG SRM810-EU (Unisoc V510) AT Command Cheatsheet
 
 Useful engineering & band-locking AT commands on `/dev/stty_nr31`:
 - `AT+SGCELLINFOEX` — Full LTE + 5G NR EN-DC serving cell summary
@@ -141,6 +131,6 @@ Useful engineering & band-locking AT commands on `/dev/stty_nr31`:
 
 ---
 
-## 8. Bonus Tool: `tools/cell-guard`
+## 7. Bonus Tool: `tools/cell-guard`
 
 [`tools/cell-guard`](tools/cell-guard) is a lightweight, zero-flash-wear passive cellular wardriving logger & IMSI-catcher anomaly detector for OpenWrt (flags unexpected 2G/3G downgrades, abnormally strong unknown towers, unknown TACs, and 0-neighbor cells).
